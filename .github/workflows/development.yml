@@ -79,7 +79,7 @@ jobs:
       - name: Run tests
         run: |
           #curl -L https://github.com/glauth/glauth/releases/latest/download/glauth-linux-amd64 --output "test/glauth-linux-amd64"
-          curl -L https://github.com/glauth/glauth/releases/download/v2.3.0/glauth-linux-amd64 --output "test/glauth-linux-amd64"
+          curl -L https://github.com/glauth/glauth/releases/download/GLAuth-v2.5.5/glauth-linux-amd64 --output "test/glauth-linux-amd64"
           cd test && chmod 755 glauth-linux-amd64 && ./glauth-linux-amd64 -c glauth.cfg &
           sleep 5
           go test -v -p 1 -timeout 5m ./... -covermode=atomic
