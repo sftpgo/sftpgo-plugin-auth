@@ -19,7 +19,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+
+	"github.com/go-ldap/ldap/v3"
 
 	"github.com/sftpgo/sftpgo-plugin-auth/logger"
 )
@@ -75,19 +76,42 @@ func loadCACerts(caCertificates []string) (*x509.CertPool, error) {
 	return rootCAs, nil
 }
 
+// getCNFromDN returns the value of the first RDN of dn, unescaped and in its
+// original case. A value that does not parse as a DN is returned as is.
 func getCNFromDN(dn string) string {
 	if dn == "" {
 		return ""
 	}
-	parts := strings.Split(dn, ",")
-	if len(parts) > 0 {
-		cn := strings.ToLower(parts[0])
-		subParts := strings.Split(cn, "=")
-		if len(subParts) == 2 {
-			return strings.TrimSpace(subParts[1])
+	parsed, err := ldap.ParseDN(dn)
+	if err == nil && len(parsed.RDNs) > 0 && len(parsed.RDNs[0].Attributes) > 0 {
+		return parsed.RDNs[0].Attributes[0].Value
+	}
+	// See #13.
+	return dn
+}
+
+func trimRunes(s string, n int) string {
+	for i := range s {
+		if n == 0 {
+			return s[i:]
 		}
-		// See #13.
-		return cn
+		n--
 	}
 	return ""
+}
+
+func isValidHomeName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		switch c := name[i]; {
+		case c < ' ' || c > '~':
+			return false
+		case c == '/' || c == '\\' || c == ':' || c == '~':
+			return false
+		}
+	}
+	last := name[len(name)-1]
+	return last != '.' && last != ' '
 }

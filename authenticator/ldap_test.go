@@ -426,6 +426,15 @@ func TestGetCNFromDN(t *testing.T) {
 	assert.Equal(t, "admin", res)
 	res = getCNFromDN("ou=first,ou=users,dc=mylab,dc=local")
 	assert.Equal(t, "first", res)
+	// escaped characters are decoded and the case is preserved
+	res = getCNFromDN(`CN=Sales\, North,OU=Groups,DC=mylab,DC=local`)
+	assert.Equal(t, "Sales, North", res)
+	res = getCNFromDN(`CN=a\2Cb,DC=mylab,DC=local`)
+	assert.Equal(t, "a,b", res)
+	res = getCNFromDN(`CN=finance\ ,DC=mylab,DC=local`)
+	assert.Equal(t, "finance ", res)
+	res = getCNFromDN("Plain Value")
+	assert.Equal(t, "Plain Value", res)
 }
 
 func TestLoadCACerts(t *testing.T) {
@@ -734,11 +743,24 @@ func TestHomeGroupMapping(t *testing.T) {
 	require.ErrorContains(t, err, "matches 0 home groups")
 	_, err = getUser(newUser, "sftpgo_home_finance", "sftpgo_home_sales")
 	require.ErrorContains(t, err, "matches 2 home groups")
-	// group names that do not resolve to a direct child of the base dir refuse the login
-	for _, name := range []string{"sftpgo_home_", "sftpgo_home_.", "sftpgo_home_..", "sftpgo_home_a/b", "sftpgo_home_../x"} {
+	// names that some storage reads as another directory, or non-ASCII ones, refuse the login
+	for _, name := range []string{"sftpgo_home_", "sftpgo_home_.", "sftpgo_home_..", "sftpgo_home_a/b",
+		"sftpgo_home_../x", `sftpgo_home_a\\b`, "sftpgo_home_financ~1", "sftpgo_home_finance::$index_allocation",
+		"sftpgo_home_finance.", `sftpgo_home_finance\ `, "sftpgo_home_contabilità", "sftpgo_home_\u212Aeys",
+		"sftpgo_home_\u0130nfo", "sftpgo_home_a\tb"} {
 		_, err = getUser(newUser, name)
 		require.ErrorContains(t, err, "is not a valid directory name", name)
 	}
+	// the name is converted to lower case and DN escapes are decoded
+	created, err = getUser(newUser, "SFTPGo_Home_Finance")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(baseDir, "finance"), created.HomeDir)
+	created, err = getUser(newUser, `sftpgo_home_sales\, north`)
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(baseDir, "sales, north"), created.HomeDir)
+	// two groups that differ after the escaped comma are distinct
+	_, err = getUser(newUser, `sftpgo_home_sales\, north`, `sftpgo_home_sales\, south`)
+	require.ErrorContains(t, err, "matches 2 home groups")
 	// a stored user is moved to the home of its group and left alone once there
 	stored := sdk.User{
 		BaseUser: sdk.BaseUser{

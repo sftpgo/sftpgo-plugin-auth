@@ -22,9 +22,11 @@ import (
 	"math/rand"
 	"net"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-ldap/ldap/v3"
 	"github.com/sftpgo/sdk"
@@ -359,7 +361,8 @@ func (a *LDAPAuthenticator) getUser(userAsJSON []byte, attributes []*ldap.EntryA
 			continue
 		}
 		for _, val := range attr.Values {
-			val = getCNFromDN(val)
+			cn := getCNFromDN(val)
+			val = strings.ToLower(cn)
 			if val == "" {
 				continue
 			}
@@ -379,8 +382,8 @@ func (a *LDAPAuthenticator) getUser(userAsJSON []byte, attributes []*ldap.EntryA
 					Type: sdk.GroupTypeMembership,
 				})
 			} else if a.HomeGroupPrefix != "" && strings.HasPrefix(val, a.HomeGroupPrefix) {
-				if !contains(homeGroups, val) {
-					homeGroups = append(homeGroups, val)
+				if !slices.ContainsFunc(homeGroups, func(g string) bool { return strings.ToLower(g) == val }) {
+					homeGroups = append(homeGroups, cn)
 				}
 			}
 		}
@@ -426,14 +429,14 @@ func (a *LDAPAuthenticator) resolveHomeDir(username string, homeGroups []string)
 			"home groups", homeGroups)
 		return "", fmt.Errorf("user %q matches %d home groups, expected exactly one", username, len(homeGroups))
 	}
-	name := strings.TrimPrefix(homeGroups[0], a.HomeGroupPrefix)
-	baseDir := filepath.Clean(a.BaseDir)
-	homeDir := filepath.Join(baseDir, name)
-	if name == "" || filepath.Dir(homeDir) != baseDir || filepath.Base(homeDir) != name {
+	// checked before the lower case conversion, which turns some non-ASCII
+	// letters into ASCII ones, for example the Kelvin sign into "k"
+	name := trimRunes(homeGroups[0], utf8.RuneCountInString(a.HomeGroupPrefix))
+	if !isValidHomeName(name) {
 		logger.AppLogger.Warn("invalid home group, refusing login", "username", username, "group", homeGroups[0])
 		return "", fmt.Errorf("home group %q is not a valid directory name", homeGroups[0])
 	}
-	return homeDir, nil
+	return filepath.Join(a.BaseDir, strings.ToLower(name)), nil
 }
 
 func (a *LDAPAuthenticator) hasGroups() bool {
