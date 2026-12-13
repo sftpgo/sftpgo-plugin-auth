@@ -15,6 +15,7 @@
 package authenticator
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"io/fs"
 	"os"
@@ -282,16 +283,47 @@ func TestLDAPConnectionErrors(t *testing.T) {
 }
 
 func TestStartTLS(t *testing.T) {
-	// glauth does not support STARTTLS
-	auth, err := NewAuthenticator(getConfig(ldapURL, baseDN, username, password, 1, true, "", 0, searchQuery,
-		[]string{groupAttribute}, nil, primaryGroupPrefix, secondaryGroupPrefix, membershipGroupPrefix,
-		false, 0))
+	caPath, err := filepath.Abs(filepath.Join("..", "test", "glauth.crt"))
+	require.NoError(t, err)
+	newConfig := func(dialURLs []string, skipTLSVerify bool, caCertificates []string) *Config {
+		return getConfig(dialURLs, baseDN, username, password, 1, skipTLSVerify, "", 0, searchQuery,
+			[]string{groupAttribute}, caCertificates, primaryGroupPrefix, secondaryGroupPrefix, membershipGroupPrefix,
+			false, 0)
+	}
+	for name, config := range map[string]*Config{
+		"skip TLS verify":            newConfig(ldapURL, true, nil),
+		"verified certificate":       newConfig(ldapURL, false, []string{caPath}),
+		"ldaps URL, already secured": newConfig(ldapsURL, false, []string{caPath}),
+	} {
+		auth, err := NewAuthenticator(config)
+		require.NoError(t, err, name)
+		l, err := auth.connect()
+		require.NoError(t, err, name)
+		_, isTLS := l.TLSConnectionState()
+		assert.True(t, isTLS, name)
+		require.NoError(t, l.Close(), name)
+	}
+	auth, err := NewAuthenticator(newConfig(ldapURL, false, nil))
 	require.NoError(t, err)
 	_, err = auth.connect()
-	require.Error(t, err)
-	e, ok := err.(*ldap.Error)
-	require.True(t, ok)
-	require.Equal(t, uint16(2), e.ResultCode)
+	require.ErrorContains(t, err, "certificate")
+}
+
+func TestGetStartTLSConfig(t *testing.T) {
+	a := LDAPAuthenticator{tlsConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
+	for dialURL, serverName := range map[string]string{
+		"ldap://dc01.example.com:389":  "dc01.example.com",
+		"LDAP://dc01.example.com":      "dc01.example.com",
+		"ldap://[::1]:389":             "::1",
+		"ldap://192.168.1.5":           "192.168.1.5",
+		"ldaps://dc01.example.com:636": "",
+		"ldapi:///var/run/slapd/ldapi": "",
+	} {
+		assert.Equal(t, serverName, a.getStartTLSConfig(dialURL).ServerName, dialURL)
+	}
+	assert.Empty(t, a.tlsConfig.ServerName)
+	a.tlsConfig.InsecureSkipVerify = true
+	assert.Same(t, a.tlsConfig, a.getStartTLSConfig("ldap://dc01.example.com"))
 }
 
 func TestValidation(t *testing.T) {

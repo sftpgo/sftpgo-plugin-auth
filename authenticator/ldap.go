@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -539,6 +540,19 @@ func (a *LDAPAuthenticator) bind(l *ldap.Conn) error {
 	return nil
 }
 
+func (a *LDAPAuthenticator) getStartTLSConfig(dialURL string) *tls.Config {
+	if a.tlsConfig.InsecureSkipVerify || a.tlsConfig.ServerName != "" {
+		return a.tlsConfig
+	}
+	u, err := url.Parse(dialURL)
+	if err != nil || u.Scheme != "ldap" || u.Hostname() == "" {
+		return a.tlsConfig
+	}
+	config := a.tlsConfig.Clone()
+	config.ServerName = u.Hostname()
+	return config
+}
+
 func (a *LDAPAuthenticator) getLDAPConnection(dialURL string) (*ldap.Conn, error) {
 	opts := []ldap.DialOpt{
 		ldap.DialWithDialer(&net.Dialer{Timeout: 15 * time.Second}),
@@ -549,9 +563,12 @@ func (a *LDAPAuthenticator) getLDAPConnection(dialURL string) (*ldap.Conn, error
 		return nil, err
 	}
 	if a.StartTLS == 1 {
-		if err := l.StartTLS(a.tlsConfig); err != nil {
-			l.Close() //nolint:errcheck
-			return nil, err
+		// ldaps connections are already encrypted
+		if _, isTLS := l.TLSConnectionState(); !isTLS {
+			if err := l.StartTLS(a.getStartTLSConfig(dialURL)); err != nil {
+				l.Close() //nolint:errcheck
+				return nil, err
+			}
 		}
 	}
 	l.SetTimeout(15 * time.Second)

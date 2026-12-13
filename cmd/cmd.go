@@ -156,7 +156,7 @@ var (
 					},
 					&cli.IntFlag{
 						Name:        "starttls",
-						Usage:       "STARTTLS is the preferred method of encrypting an LDAP connection. Use it instead of using the ldaps:// URL schema",
+						Usage:       "Set to 1 to encrypt ldap:// connections with STARTTLS. ldaps:// connections are already encrypted",
 						Destination: &startTLS,
 						EnvVars:     []string{envPrefix + "STARTTLS"},
 					},
