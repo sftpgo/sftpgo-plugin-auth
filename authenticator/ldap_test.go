@@ -343,6 +343,21 @@ func TestValidation(t *testing.T) {
 	a.PrimaryGroupPrefix = "sftpgo_primary"
 	err = a.validate()
 	require.NoError(t, err)
+	// a prefix that is the beginning of a later one takes its groups
+	a.SecondaryGroupPrefix = "sftpgo_"
+	a.MembershipGroupPrefix = "sftpgo_membership"
+	err = a.validate()
+	require.ErrorContains(t, err, `the secondary group prefix "sftpgo_" also matches the groups meant for the membership group prefix`)
+	a.MembershipGroupPrefix = "sftpgo_primary"
+	err = a.validate()
+	require.ErrorContains(t, err, "the primary group prefix")
+	// a later prefix that is the beginning of an earlier one takes the remaining groups only
+	a.SecondaryGroupPrefix = "sftpgo_secondary"
+	a.MembershipGroupPrefix = "sftpgo_"
+	err = a.validate()
+	require.NoError(t, err)
+	a.SecondaryGroupPrefix = ""
+	a.MembershipGroupPrefix = ""
 	a.DialURLs = []string{"ldap://1.2.3.4:389", "ldap://1.2.3.4:389", "ldap://1.2.3.5:389"}
 	err = a.validate()
 	require.NoError(t, err)
@@ -693,9 +708,11 @@ func TestHomeGroupMapping(t *testing.T) {
 	err = a.validate()
 	require.ErrorContains(t, err, "require users managed by the plugin")
 	a.SFTPGoUserRequirements = 0
-	a.HomeGroupPrefix = "sftpgo_"
+	a.HomeGroupPrefix = primaryGroupPrefix + "_home_"
 	err = a.validate()
-	require.ErrorContains(t, err, "must not overlap")
+	require.ErrorContains(t, err, "also matches the groups meant for the home group prefix")
+	a.HomeGroupPrefix = "sftpgo_"
+	require.NoError(t, a.validate())
 	a.HomeGroupPrefix = "sftpgo_home_"
 	require.NoError(t, a.validate())
 	a.GroupAttributes = nil
@@ -790,4 +807,33 @@ func TestHomeGroupMapping(t *testing.T) {
 	updated, err = getUser(stored, "sftpgo_primary_g1", "sftpgo_home_sales")
 	require.NoError(t, err)
 	assert.Nil(t, updated)
+}
+
+func TestPrefixMatchingOrder(t *testing.T) {
+	a := LDAPAuthenticator{
+		DialURLs:              []string{"ldap://127.0.0.1:389"},
+		BaseDN:                baseDN,
+		Username:              username,
+		SearchQuery:           searchQuery,
+		GroupAttributes:       []string{groupAttribute},
+		PrimaryGroupPrefix:    "sftpgo_p_",
+		SecondaryGroupPrefix:  "sftpgo_s_",
+		MembershipGroupPrefix: "sftpgo_",
+		BaseDir:               filepath.Join(filepath.Clean(os.TempDir()), "ftp"),
+	}
+	require.NoError(t, a.validate())
+	userAsJSON, err := json.Marshal(sdk.User{BaseUser: sdk.BaseUser{Username: "user"}})
+	require.NoError(t, err)
+	attributes := []*ldap.EntryAttribute{{Name: groupAttribute, Values: []string{
+		"cn=sftpgo_p_1,dc=glauth,dc=com", "cn=sftpgo_s_1,dc=glauth,dc=com", "cn=sftpgo_x,dc=glauth,dc=com",
+	}}}
+	res, err := a.getUser(userAsJSON, attributes)
+	require.NoError(t, err)
+	var user sdk.User
+	require.NoError(t, json.Unmarshal(res, &user))
+	assert.Equal(t, []sdk.GroupMapping{
+		{Name: "sftpgo_p_1", Type: sdk.GroupTypePrimary},
+		{Name: "sftpgo_s_1", Type: sdk.GroupTypeSecondary},
+		{Name: "sftpgo_x", Type: sdk.GroupTypeMembership},
+	}, user.Groups)
 }

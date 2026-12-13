@@ -97,6 +97,9 @@ func (a *LDAPAuthenticator) validate() error {
 			return errors.New("group attributes not set, group prefixes are ineffective")
 		}
 	}
+	if err := a.validatePrefixes(); err != nil {
+		return err
+	}
 	if err := a.validateHomeGroupPrefix(); err != nil {
 		return err
 	}
@@ -114,10 +117,28 @@ func (a *LDAPAuthenticator) validateHomeGroupPrefix() error {
 	if a.isSFTPGoUserRequired() {
 		return errors.New("home directories from groups require users managed by the plugin")
 	}
-	// Prefixes are matched in a fixed order, so an overlap would shadow a mapping.
-	for _, prefix := range []string{a.PrimaryGroupPrefix, a.SecondaryGroupPrefix, a.MembershipGroupPrefix} {
-		if prefix != "" && (strings.HasPrefix(prefix, a.HomeGroupPrefix) || strings.HasPrefix(a.HomeGroupPrefix, prefix)) {
-			return fmt.Errorf("the home group prefix %q must not overlap the group prefix %q", a.HomeGroupPrefix, prefix)
+	return nil
+}
+
+// validatePrefixes refuses a prefix that is the beginning of one listed after it:
+// groups are matched in this order and the first matching prefix takes them.
+func (a *LDAPAuthenticator) validatePrefixes() error {
+	prefixes := []struct {
+		name  string
+		value string
+	}{
+		{"primary", a.PrimaryGroupPrefix},
+		{"secondary", a.SecondaryGroupPrefix},
+		{"membership", a.MembershipGroupPrefix},
+		{"home", a.HomeGroupPrefix},
+	}
+	for i := range prefixes {
+		for j := i + 1; j < len(prefixes); j++ {
+			first, second := prefixes[i], prefixes[j]
+			if first.value != "" && second.value != "" && strings.HasPrefix(second.value, first.value) {
+				return fmt.Errorf("the %s group prefix %q also matches the groups meant for the %s group prefix %q",
+					first.name, first.value, second.name, second.value)
+			}
 		}
 	}
 	return nil
