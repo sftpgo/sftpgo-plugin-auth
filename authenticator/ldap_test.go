@@ -373,13 +373,13 @@ func TestUserToUpdate(t *testing.T) {
 		PrimaryGroupPrefix:     "sftpgo_primary",
 		SFTPGoUserRequirements: 1,
 	}
-	res := a.isUserToUpdate(u, nil)
+	res := a.isUserToUpdate(u, nil, "")
 	require.False(t, res)
 	a.SFTPGoUserRequirements = 0
-	res = a.isUserToUpdate(u, nil)
+	res = a.isUserToUpdate(u, nil, "")
 	require.True(t, res)
 	u.Password = password
-	res = a.isUserToUpdate(u, nil)
+	res = a.isUserToUpdate(u, nil, "")
 	require.True(t, res)
 	u.Filters.WebClient = []string{sdk.WebClientPasswordChangeDisabled, sdk.WebClientPasswordResetDisabled,
 		sdk.WebClientShareNoPasswordDisabled}
@@ -389,7 +389,7 @@ func TestUserToUpdate(t *testing.T) {
 			Type: sdk.GroupTypePrimary,
 		},
 	}
-	res = a.isUserToUpdate(u, groups)
+	res = a.isUserToUpdate(u, groups, "")
 	require.True(t, res)
 	u.Groups = []sdk.GroupMapping{
 		{
@@ -397,19 +397,19 @@ func TestUserToUpdate(t *testing.T) {
 			Type: sdk.GroupTypeSecondary,
 		},
 	}
-	res = a.isUserToUpdate(u, groups)
+	res = a.isUserToUpdate(u, groups, "")
 	require.True(t, res)
 	u.Groups = groups
-	res = a.isUserToUpdate(u, groups)
+	res = a.isUserToUpdate(u, groups, "")
 	require.False(t, res)
-	res = a.isUserToUpdate(u, nil)
+	res = a.isUserToUpdate(u, nil, "")
 	require.True(t, res)
 	a.GroupAttributes = nil
-	res = a.isUserToUpdate(u, nil)
+	res = a.isUserToUpdate(u, nil, "")
 	require.False(t, res)
 	a.GroupAttributes = []string{"attr"}
 	a.PrimaryGroupPrefix = ""
-	res = a.isUserToUpdate(u, nil)
+	res = a.isUserToUpdate(u, nil, "")
 	require.False(t, res)
 }
 
@@ -664,4 +664,108 @@ func getConfig(dialURLs []string, baseDN, username, password string, startTLS in
 		RequireGroups:          requiresGroup,
 		SFTPGoUserRequirements: sftpgoUserRequirements,
 	}
+}
+
+func TestHomeGroupMapping(t *testing.T) {
+	baseDir := filepath.Join(filepath.Clean(os.TempDir()), "ftp")
+	a := LDAPAuthenticator{
+		DialURLs:           ldapURL,
+		BaseDN:             "dc=mylab,dc=local",
+		Username:           "username",
+		SearchQuery:        "(&(objectClass=user)(sAMAccountName=%username%)))",
+		GroupAttributes:    []string{groupAttribute},
+		PrimaryGroupPrefix: primaryGroupPrefix,
+		HomeGroupPrefix:    "sftpgo_home_",
+	}
+	err := a.validate()
+	require.ErrorContains(t, err, "a users base dir is required")
+	a.BaseDir = baseDir
+	a.SFTPGoUserRequirements = 1
+	err = a.validate()
+	require.ErrorContains(t, err, "require users managed by the plugin")
+	a.SFTPGoUserRequirements = 0
+	a.HomeGroupPrefix = "sftpgo_"
+	err = a.validate()
+	require.ErrorContains(t, err, "must not overlap")
+	a.HomeGroupPrefix = "sftpgo_home_"
+	require.NoError(t, a.validate())
+	a.GroupAttributes = nil
+	a.PrimaryGroupPrefix = ""
+	err = a.validate()
+	require.ErrorContains(t, err, "group attributes not set")
+	a.GroupAttributes = []string{groupAttribute, "otherAttribute"}
+	a.PrimaryGroupPrefix = primaryGroupPrefix
+	require.NoError(t, a.validate())
+
+	getUser := func(u sdk.User, groups ...string) (*sdk.User, error) {
+		values := make([]string, 0, len(groups))
+		for _, g := range groups {
+			values = append(values, "cn="+g+",dc=glauth,dc=com")
+		}
+		attributes := []*ldap.EntryAttribute{{Name: groupAttribute, Values: values}}
+		userAsJSON, err := json.Marshal(u)
+		require.NoError(t, err)
+		res, err := a.getUser(userAsJSON, attributes)
+		if err != nil || res == nil {
+			return nil, err
+		}
+		var result sdk.User
+		require.NoError(t, json.Unmarshal(res, &result))
+		return &result, nil
+	}
+	// a new user gets the home of its group instead of the one from the username
+	newUser := sdk.User{BaseUser: sdk.BaseUser{Username: user1, Status: 1}}
+	created, err := getUser(newUser, "sftpgo_primary_g1", "sftpgo_home_finance")
+	require.NoError(t, err)
+	assert.Equal(t, filepath.Join(baseDir, "finance"), created.HomeDir)
+	require.Len(t, created.Groups, 1)
+	// the same group listed by two attributes is a single match
+	attributes := []*ldap.EntryAttribute{
+		{Name: groupAttribute, Values: []string{"cn=sftpgo_home_finance,dc=glauth,dc=com"}},
+		{Name: "otherAttribute", Values: []string{"cn=SFTPGo_Home_Finance,dc=glauth,dc=com"}},
+	}
+	userAsJSON, err := json.Marshal(newUser)
+	require.NoError(t, err)
+	res, err := a.getUser(userAsJSON, attributes)
+	require.NoError(t, err)
+	require.NotNil(t, res)
+	// no home group or more than one refuse the login
+	_, err = getUser(newUser, "sftpgo_primary_g1")
+	require.ErrorContains(t, err, "matches 0 home groups")
+	_, err = getUser(newUser, "sftpgo_home_finance", "sftpgo_home_sales")
+	require.ErrorContains(t, err, "matches 2 home groups")
+	// group names that do not resolve to a direct child of the base dir refuse the login
+	for _, name := range []string{"sftpgo_home_", "sftpgo_home_.", "sftpgo_home_..", "sftpgo_home_a/b", "sftpgo_home_../x"} {
+		_, err = getUser(newUser, name)
+		require.ErrorContains(t, err, "is not a valid directory name", name)
+	}
+	// a stored user is moved to the home of its group and left alone once there
+	stored := sdk.User{
+		BaseUser: sdk.BaseUser{
+			ID:       1,
+			Username: user1,
+			Password: password,
+			Status:   1,
+			HomeDir:  filepath.Join(baseDir, user1),
+			Groups:   []sdk.GroupMapping{{Name: "sftpgo_primary_g1", Type: sdk.GroupTypePrimary}},
+		},
+	}
+	stored.Filters.WebClient = []string{sdk.WebClientPasswordChangeDisabled, sdk.WebClientPasswordResetDisabled}
+	updated, err := getUser(stored, "sftpgo_primary_g1", "sftpgo_home_finance")
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	assert.Equal(t, filepath.Join(baseDir, "finance"), updated.HomeDir)
+	stored.HomeDir = updated.HomeDir
+	updated, err = getUser(stored, "sftpgo_primary_g1", "sftpgo_home_finance")
+	require.NoError(t, err)
+	assert.Nil(t, updated)
+	updated, err = getUser(stored, "sftpgo_primary_g1", "sftpgo_home_sales")
+	require.NoError(t, err)
+	require.NotNil(t, updated)
+	assert.Equal(t, filepath.Join(baseDir, "sales"), updated.HomeDir)
+	// without the mapping the stored home is preserved
+	a.HomeGroupPrefix = ""
+	updated, err = getUser(stored, "sftpgo_primary_g1", "sftpgo_home_sales")
+	require.NoError(t, err)
+	assert.Nil(t, updated)
 }

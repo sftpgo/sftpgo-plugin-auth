@@ -26,6 +26,7 @@ OPTIONS:
    --primary-group-prefix value                                     Prefix for LDAP groups to map to the primary group for SFTPGo users. SFTPGo users can have only one primary group [$SFTPGO_PLUGIN_AUTH_PRIMARY_GROUP_PREFIX]
    --secondary-group-prefix value                                   Prefix for LDAP groups to map to secondary groups of SFTPGo users [$SFTPGO_PLUGIN_AUTH_SECONDARY_GROUP_PREFIX]
    --membership-group-prefix value                                  Prefix for LDAP groups to map to membership groups of SFTPGo users [$SFTPGO_PLUGIN_AUTH_MEMBERSHIP_GROUP_PREFIX]
+   --home-group-prefix value                                        Prefix for an LDAP group that sets the home directory of SFTPGo users: the users base dir joined with the group name, prefix removed. Users matching no home group or more than one are refused [$SFTPGO_PLUGIN_AUTH_HOME_GROUP_PREFIX]
    --require-groups                                                 Require authenticated users to be members of at least one SFTPGo group (default: false) [$SFTPGO_PLUGIN_AUTH_REQUIRE_GROUPS]
    --user-requirements value                                        Requirements for SFTPGo users. 1 means users must be already defined in SFTPGo (default: 0) [$SFTPGO_PLUGIN_AUTH_USER_REQUIREMENTS]
    --starttls value                                                 STARTTLS is the preferred method of encrypting an LDAP connection. Use it instead of using the ldaps:// URL schema (default: 0) [$SFTPGO_PLUGIN_AUTH_STARTTLS]
@@ -41,6 +42,8 @@ As you can see from the above usage, you can customize the search query and LDAP
 The plugin returns a minimal SFTPGo user after successful authentication.
 You can use the SFTPGo group feature to customize your users, also the plugin tries to preserve the changes made to users from SFTPGo's WebAdmin UI.
 Groups are always matched in lower case.
+
+By default the plugin creates users with the home directory set to the users base dir joined with the username. With a home group prefix, the base dir is joined with the name of the matching LDAP group instead, prefix removed, so the members of a group share one directory and the mapping stays in the directory server. For example, with the base dir `/srv/sftpgo/data` and the prefix `sftpgo_home_`, the members of `sftpgo_home_projects` get `/srv/sftpgo/data/projects`. Each user must match exactly one home group, whose name without the prefix is a single directory name; the login is refused otherwise. Unlike the default, the home directory is evaluated at each login, for the users already stored too, and replaces the one set from the WebAdmin UI. A primary group that defines a home directory takes precedence. Use a base dir dedicated to these directories: a group name equal to a username resolves to the per-user home directory of that user. The setting requires users managed by the plugin, `user-requirements` set to `0`, and it disables the cache. Like groups, the home group name is matched in lower case.
 
 Password and keyboard interactive authentication methods are supported.
 SFTPGo users can add their public key and configure two-factor authentication from the SFTPGo WebClient UI.
@@ -83,6 +86,7 @@ Example configuration file.
             "primary_group_prefix": "",
             "secondary_group_prefix": "",
             "membership_group_prefix": "",
+            "home_group_prefix": "",
             "require_groups": false,
             "sftpgo_user_requirements": 0,
             "base_dir": "",
@@ -105,6 +109,7 @@ Example configuration file.
             "primary_group_prefix": "",
             "secondary_group_prefix": "",
             "membership_group_prefix": "",
+            "home_group_prefix": "",
             "require_groups": false,
             "sftpgo_user_requirements": 0,
             "base_dir": "",

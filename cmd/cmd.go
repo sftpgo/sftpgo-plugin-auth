@@ -64,6 +64,7 @@ var (
 	primaryGroupPrefix     string
 	secondaryGroupPrefix   string
 	membershipGroupPrefix  string
+	homeGroupPrefix        string
 	requireGroupMembership bool
 	sftpgoUserRequirements int
 	configFile             string
@@ -134,6 +135,12 @@ var (
 						Usage:       "Prefix for LDAP groups to map to membership groups of SFTPGo users",
 						Destination: &membershipGroupPrefix,
 						EnvVars:     []string{envPrefix + "MEMBERSHIP_GROUP_PREFIX"},
+					},
+					&cli.StringFlag{
+						Name:        "home-group-prefix",
+						Usage:       "Prefix for an LDAP group that sets the home directory of SFTPGo users: the users base dir joined with the group name, prefix removed. Users matching no home group or more than one are refused",
+						Destination: &homeGroupPrefix,
+						EnvVars:     []string{envPrefix + "HOME_GROUP_PREFIX"},
 					},
 					&cli.BoolFlag{
 						Name:        "require-groups",
@@ -207,6 +214,7 @@ var (
 							PrimaryGroupPrefix:     primaryGroupPrefix,
 							SecondaryGroupPrefix:   secondaryGroupPrefix,
 							MembershipGroupPrefix:  membershipGroupPrefix,
+							HomeGroupPrefix:        homeGroupPrefix,
 							RequireGroups:          requireGroupMembership,
 							SFTPGoUserRequirements: sftpgoUserRequirements,
 						}

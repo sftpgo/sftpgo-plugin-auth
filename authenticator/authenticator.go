@@ -49,6 +49,7 @@ type Config struct {
 	PrimaryGroupPrefix     string   `json:"primary_group_prefix"`
 	SecondaryGroupPrefix   string   `json:"secondary_group_prefix"`
 	MembershipGroupPrefix  string   `json:"membership_group_prefix"`
+	HomeGroupPrefix        string   `json:"home_group_prefix"`
 	RequireGroups          bool     `json:"require_groups"`
 	SFTPGoUserRequirements int      `json:"sftpgo_user_requirements"`
 	BaseDir                string   `json:"base_dir"`
@@ -76,6 +77,7 @@ func NewAuthenticator(config *Config) (*LDAPAuthenticator, error) {
 		PrimaryGroupPrefix:     strings.ToLower(config.PrimaryGroupPrefix),
 		SecondaryGroupPrefix:   strings.ToLower(config.SecondaryGroupPrefix),
 		MembershipGroupPrefix:  strings.ToLower(config.MembershipGroupPrefix),
+		HomeGroupPrefix:        strings.ToLower(config.HomeGroupPrefix),
 		RequireGroups:          config.RequireGroups,
 		SFTPGoUserRequirements: config.SFTPGoUserRequirements,
 		tlsConfig:              tlsConfig,
@@ -84,8 +86,8 @@ func NewAuthenticator(config *Config) (*LDAPAuthenticator, error) {
 		return nil, err
 	}
 	if config.CacheTime > 0 {
-		if auth.hasGroups() {
-			logger.AppLogger.Warn("user caching cannot be enabled when groups are defined, continuing without caching")
+		if auth.hasGroups() || auth.HomeGroupPrefix != "" {
+			logger.AppLogger.Warn("user caching cannot be enabled when groups or a home mapping are defined, continuing without caching")
 		} else {
 			logger.AppLogger.Info("enable users caching", "cache time (sec)", config.CacheTime)
 			auth.cache = newAuthCache(config.CacheTime)

@@ -43,6 +43,7 @@ type LDAPAuthenticator struct {
 	PrimaryGroupPrefix     string
 	SecondaryGroupPrefix   string
 	MembershipGroupPrefix  string
+	HomeGroupPrefix        string
 	RequireGroups          bool
 	SFTPGoUserRequirements int
 	BaseDir                string
@@ -89,11 +90,34 @@ func (a *LDAPAuthenticator) validate() error {
 		}
 	}
 	if len(a.GroupAttributes) == 0 {
-		if a.PrimaryGroupPrefix != "" || a.SecondaryGroupPrefix != "" || a.MembershipGroupPrefix != "" {
+		if a.PrimaryGroupPrefix != "" || a.SecondaryGroupPrefix != "" || a.MembershipGroupPrefix != "" ||
+			a.HomeGroupPrefix != "" {
 			return errors.New("group attributes not set, group prefixes are ineffective")
 		}
 	}
+	if err := a.validateHomeGroupPrefix(); err != nil {
+		return err
+	}
 	a.setActiveDialURLs(a.DialURLs)
+	return nil
+}
+
+func (a *LDAPAuthenticator) validateHomeGroupPrefix() error {
+	if a.HomeGroupPrefix == "" {
+		return nil
+	}
+	if a.BaseDir == "" {
+		return errors.New("a users base dir is required to build home directories from groups")
+	}
+	if a.isSFTPGoUserRequired() {
+		return errors.New("home directories from groups require users managed by the plugin")
+	}
+	// Prefixes are matched in a fixed order, so an overlap would shadow a mapping.
+	for _, prefix := range []string{a.PrimaryGroupPrefix, a.SecondaryGroupPrefix, a.MembershipGroupPrefix} {
+		if prefix != "" && (strings.HasPrefix(prefix, a.HomeGroupPrefix) || strings.HasPrefix(a.HomeGroupPrefix, prefix)) {
+			return fmt.Errorf("the home group prefix %q must not overlap the group prefix %q", a.HomeGroupPrefix, prefix)
+		}
+	}
 	return nil
 }
 
@@ -328,6 +352,7 @@ func (a *LDAPAuthenticator) getUser(userAsJSON []byte, attributes []*ldap.EntryA
 		return nil, err
 	}
 	var groups []sdk.GroupMapping
+	var homeGroups []string
 
 	for _, attr := range attributes {
 		if !contains(a.GroupAttributes, attr.Name) {
@@ -353,6 +378,10 @@ func (a *LDAPAuthenticator) getUser(userAsJSON []byte, attributes []*ldap.EntryA
 					Name: val,
 					Type: sdk.GroupTypeMembership,
 				})
+			} else if a.HomeGroupPrefix != "" && strings.HasPrefix(val, a.HomeGroupPrefix) {
+				if !contains(homeGroups, val) {
+					homeGroups = append(homeGroups, val)
+				}
 			}
 		}
 	}
@@ -361,8 +390,12 @@ func (a *LDAPAuthenticator) getUser(userAsJSON []byte, attributes []*ldap.EntryA
 		logger.AppLogger.Debug("no group found", "username", user.Username, "err", err)
 		return nil, err
 	}
+	homeDir, err := a.resolveHomeDir(user.Username, homeGroups)
+	if err != nil {
+		return nil, err
+	}
 
-	if !a.isUserToUpdate(&user, groups) {
+	if !a.isUserToUpdate(&user, groups, homeDir) {
 		return nil, nil
 	}
 	if user.ID == 0 {
@@ -374,11 +407,33 @@ func (a *LDAPAuthenticator) getUser(userAsJSON []byte, attributes []*ldap.EntryA
 			user.HomeDir = filepath.Join(a.BaseDir, user.Username)
 		}
 	}
+	if a.HomeGroupPrefix != "" {
+		user.HomeDir = homeDir
+	}
 	user.Filters.WebClient = append(user.Filters.WebClient, webClientPerms...)
 	user.Filters.WebClient = removeDuplicates(user.Filters.WebClient)
 	user.Groups = groups
 
 	return json.Marshal(user)
+}
+
+func (a *LDAPAuthenticator) resolveHomeDir(username string, homeGroups []string) (string, error) {
+	if a.HomeGroupPrefix == "" {
+		return "", nil
+	}
+	if len(homeGroups) != 1 {
+		logger.AppLogger.Warn("unable to resolve the home directory, refusing login", "username", username,
+			"home groups", homeGroups)
+		return "", fmt.Errorf("user %q matches %d home groups, expected exactly one", username, len(homeGroups))
+	}
+	name := strings.TrimPrefix(homeGroups[0], a.HomeGroupPrefix)
+	baseDir := filepath.Clean(a.BaseDir)
+	homeDir := filepath.Join(baseDir, name)
+	if name == "" || filepath.Dir(homeDir) != baseDir || filepath.Base(homeDir) != name {
+		logger.AppLogger.Warn("invalid home group, refusing login", "username", username, "group", homeGroups[0])
+		return "", fmt.Errorf("home group %q is not a valid directory name", homeGroups[0])
+	}
+	return homeDir, nil
 }
 
 func (a *LDAPAuthenticator) hasGroups() bool {
@@ -390,7 +445,7 @@ func (a *LDAPAuthenticator) isSFTPGoUserRequired() bool {
 	return a.SFTPGoUserRequirements == 1
 }
 
-func (a *LDAPAuthenticator) isUserToUpdate(u *sdk.User, groups []sdk.GroupMapping) bool {
+func (a *LDAPAuthenticator) isUserToUpdate(u *sdk.User, groups []sdk.GroupMapping, homeDir string) bool {
 	if a.isSFTPGoUserRequired() {
 		return false
 	}
@@ -398,6 +453,10 @@ func (a *LDAPAuthenticator) isUserToUpdate(u *sdk.User, groups []sdk.GroupMappin
 		return true
 	}
 	if u.Password == "" {
+		return true
+	}
+	if a.HomeGroupPrefix != "" && u.HomeDir != homeDir {
+		logger.AppLogger.Debug("home dir to update", "user", u.Username, "home dir", homeDir)
 		return true
 	}
 	for _, perm := range webClientPerms {
