@@ -15,8 +15,11 @@
 package authenticator
 
 import (
+	"bytes"
 	"crypto/x509"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 
@@ -48,6 +51,24 @@ func removeDuplicates(obj []string) []string {
 		}
 	}
 	return obj[:validIdx]
+}
+
+func updateUserJSON(userAsJSON []byte, fields map[string]any, webClient []string) ([]byte, error) {
+	var user map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(userAsJSON))
+	decoder.UseNumber()
+	if err := decoder.Decode(&user); err != nil {
+		return nil, err
+	}
+	filters, ok := user["filters"].(map[string]any)
+	if !ok {
+		filters = make(map[string]any)
+	}
+	filters["web_client"] = webClient
+	user["filters"] = filters
+	maps.Copy(user, fields)
+
+	return json.Marshal(user)
 }
 
 func loadCACerts(caCertificates []string) (*x509.CertPool, error) {

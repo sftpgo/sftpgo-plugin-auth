@@ -55,6 +55,18 @@ Logins with a public key, an SSH certificate or a TLS client certificate are ver
 
 Users with external authentication disabled are verified by SFTPGo only, and keep logging in with their keys and certificates with both options.
 
+By default the directory is contacted at every password or keyboard interactive login. To reduce these requests you can set a cache time, in seconds: after a successful login, and until the time expires, both methods check the password against the cached one, without contacting the directory. Changes made in the directory in the meantime are not seen:
+
+- after a password change, the old password still works and the new one is refused.
+- a disabled account, or a user removed from a group required by the search query, can still log in.
+
+Use a short time, for example a few minutes. Restarting SFTPGo clears the cache. In a configuration file, `cache_time` is set for each directory.
+
+If you map groups or home directories, the cache time is ignored, with a warning in the logs, so that their changes apply at the next login. If you accept a delay, set the "External auth cache time" in SFTPGo instead, on the users or on their primary group. It has the same effects, but on password logins only: as the cache of the plugin is not active, keyboard interactive logins still verify the password against the directory. Until it expires:
+
+- the groups and the home directory are not updated.
+- the public keys and certificates stored for the user are accepted, even with the plugin scope set to `7` or `15`.
+
 Here is an example configuration using environment variables.
 
 ```text

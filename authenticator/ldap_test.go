@@ -20,6 +20,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -256,6 +257,55 @@ func TestPreserveUserChanges(t *testing.T) {
 	userJSON, err = auth.CheckUserAndKeyboardInteractive(user1, "", "", userJSON)
 	require.NoError(t, err)
 	require.Nil(t, userJSON)
+	// users who only use keyboard interactive have no stored password
+	user.Password = ""
+	userJSON, err = json.Marshal(user)
+	require.NoError(t, err)
+	userJSON, err = auth.CheckUserAndKeyboardInteractive(user1, "", "", userJSON)
+	require.NoError(t, err)
+	require.Nil(t, userJSON)
+}
+
+func TestPreserveUnknownFields(t *testing.T) {
+	a := LDAPAuthenticator{
+		GroupAttributes:    []string{groupAttribute},
+		PrimaryGroupPrefix: primaryGroupPrefix,
+	}
+	userJSON := []byte(`{"id":1,"username":"user1","password":"pwd","status":1,"home_dir":"/home/user1",` +
+		`"permissions":{"/":["list"]},"quota_size":9007199254740993,"new_field":{"a":[1,null]},` +
+		`"groups":[{"name":"sftpgo_primary_old","type":1,"new_field":"g"}],` +
+		`"filters":{"web_client":["mfa-disabled"],"max_upload_file_size":9007199254740993,"new_field":"f"},` +
+		`"virtual_folders":[{"name":"folder","virtual_path":"/vdir","new_field":"v"}],` +
+		`"filesystem":{"provider":1,"new_field":true}}`)
+	attributes := []*ldap.EntryAttribute{
+		{Name: groupAttribute, Values: []string{"cn=sftpgo_primary_new,dc=glauth,dc=com"}},
+	}
+	webClient := `"web_client":["mfa-disabled","password-change-disabled","password-reset-disabled"]`
+
+	res, err := a.getUser(userJSON, attributes)
+	require.NoError(t, err)
+	expected := strings.Replace(string(userJSON), `"web_client":["mfa-disabled"]`, webClient, 1)
+	assert.JSONEq(t, strings.Replace(expected, `{"name":"sftpgo_primary_old","type":1,"new_field":"g"}`,
+		`{"name":"sftpgo_primary_new","type":1}`, 1), string(res))
+	assert.Equal(t, 2, strings.Count(string(res), "9007199254740993"))
+	// without a group mapping the groups are preserved too
+	a.PrimaryGroupPrefix = ""
+	res, err = a.getUser(userJSON, attributes)
+	require.NoError(t, err)
+	assert.JSONEq(t, expected, string(res))
+	// a new user without filters
+	a.BaseDir = filepath.Clean(os.TempDir())
+	for _, filters := range []string{"", `,"filters":null`, `,"filters":{}`} {
+		res, err = a.getUser([]byte(`{"username":"user1"`+filters+`}`), attributes)
+		require.NoError(t, err)
+		var user sdk.User
+		require.NoError(t, json.Unmarshal(res, &user))
+		assert.Equal(t, user1, user.Username)
+		assert.Equal(t, 1, user.Status)
+		assert.Equal(t, map[string][]string{"/": {"*"}}, user.Permissions)
+		assert.Equal(t, filepath.Join(a.BaseDir, user1), user.HomeDir)
+		assert.Equal(t, webClientPerms, user.Filters.WebClient)
+	}
 }
 
 func TestLDAPS(t *testing.T) {

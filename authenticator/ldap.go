@@ -423,23 +423,25 @@ func (a *LDAPAuthenticator) getUser(userAsJSON []byte, attributes []*ldap.EntryA
 	if !a.isUserToUpdate(&user, groups, homeDir) {
 		return nil, nil
 	}
+	fields := make(map[string]any)
 	if user.ID == 0 {
-		user.Status = 1
-		user.Permissions = map[string][]string{
+		fields["status"] = 1
+		fields["permissions"] = map[string][]string{
 			"/": {"*"},
 		}
 		if a.BaseDir != "" {
-			user.HomeDir = filepath.Join(a.BaseDir, user.Username)
+			fields["home_dir"] = filepath.Join(a.BaseDir, user.Username)
 		}
 	}
 	if a.HomeGroupPrefix != "" {
-		user.HomeDir = homeDir
+		fields["home_dir"] = homeDir
 	}
-	user.Filters.WebClient = append(user.Filters.WebClient, webClientPerms...)
-	user.Filters.WebClient = removeDuplicates(user.Filters.WebClient)
-	user.Groups = groups
+	if a.hasGroups() {
+		fields["groups"] = groups
+	}
+	webClient := removeDuplicates(append(user.Filters.WebClient, webClientPerms...))
 
-	return json.Marshal(user)
+	return updateUserJSON(userAsJSON, fields, webClient)
 }
 
 func (a *LDAPAuthenticator) resolveHomeDir(username string, homeGroups []string) (string, error) {
@@ -475,9 +477,6 @@ func (a *LDAPAuthenticator) isUserToUpdate(u *sdk.User, groups []sdk.GroupMappin
 		return false
 	}
 	if u.ID == 0 {
-		return true
-	}
-	if u.Password == "" {
 		return true
 	}
 	if a.HomeGroupPrefix != "" && u.HomeDir != homeDir {
